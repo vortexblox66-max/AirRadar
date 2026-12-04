@@ -1,0 +1,156 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AIR RADAR 3D</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080e17;color:#e8f1fa;font-family:Arial,sans-serif}
+header{height:55px;background:#101b29;border-bottom:1px solid #26384c;display:flex;align-items:center;padding:0 14px;justify-content:space-between}
+.logo{font-size:19px;font-weight:bold;color:#54b9ff}
+.status{font-size:11px;color:#45d69a}
+#map{height:calc(100vh - 55px);width:100%;background:#101923}
+.plane{font-size:25px;color:#51c5ff;text-shadow:0 0 8px #009dff;transform-origin:center}
+.leaflet-popup-content-wrapper{background:#142334;color:white}
+.leaflet-popup-tip{background:#142334}
+#info{position:absolute;z-index:1000;bottom:25px;left:12px;right:12px;background:#101c2bea;border:1px solid #34485e;border-radius:10px;padding:13px;display:none;max-width:400px}
+#info b{color:#57c4ff}
+#count{font-size:12px;color:#b5c6d7}
+</style>
+</head>
+<body>
+<header>
+<div class="logo">✈ AIR RADAR 3D</div>
+<div>
+<span class="status">● LIVE ADS-B</span>
+<span id="count"> | Загрузка...</span>
+</div>
+</header>
+<div id="map"></div>
+<div id="info"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map=L.map('map').setView([50,30],5);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+maxZoom:19,
+attribution:'© OpenStreetMap contributors'
+}).addTo(map);
+
+const planes={};
+const trails={};
+const lastSeen={};
+let selected=null;
+let loading=false;
+
+function aircraftIcon(heading){
+return L.divIcon({
+className:'',
+html:`<div class="plane" style="transform:rotate(${heading||0}deg)">✈</div>`,
+iconSize:[28,28],
+iconAnchor:[14,14]
+});
+}
+
+function showInfo(a){
+selected=a.hex;
+const box=document.getElementById('info');
+box.style.display='block';
+box.innerHTML=`
+<b>${a.flight?.trim()||'Неизвестный рейс'}</b><br><br>
+Регистрация: ${a.r||'—'}<br>
+ICAO: ${a.hex||'—'}<br>
+Тип: ${a.t||'—'}<br>
+Высота: ${typeof a.alt_baro==='number'?a.alt_baro+' ft':a.alt_baro||'—'}<br>
+Скорость: ${a.gs!=null?Math.round(a.gs)+' узлов':'—'}<br>
+Курс: ${a.track!=null?Math.round(a.track)+'°':'—'}<br>
+`;
+}
+
+async function updatePlanes(){
+if(loading)return;
+loading=true;
+
+try{
+const center=map.getCenter();
+const url=`https://api.adsb.lol/v2/lat/${center.lat}/lon/${center.lng}/dist/250`;
+const response=await fetch(url);
+if(!response.ok)throw new Error('ADS-B API unavailable');
+
+const data=await response.json();
+const aircraft=data.ac||[];
+const now=Date.now();
+
+for(const a of aircraft){
+if(a.lat==null||a.lon==null||!a.hex)continue;
+
+const id=a.hex;
+const position=[a.lat,a.lon];
+lastSeen[id]=now;
+
+if(!planes[id]){
+planes[id]=L.marker(position,{
+icon:aircraftIcon(a.track)
+}).addTo(map);
+
+planes[id].on('click',()=>showInfo(a));
+trails[id]=L.polyline([position],{
+color:'#35baff',
+weight:2,
+opacity:0.65
+}).addTo(map);
+
+}else{
+planes[id].setLatLng(position);
+planes[id].setIcon(aircraftIcon(a.track));
+
+const points=trails[id].getLatLngs();
+const last=points[points.length-1];
+
+if(!last||last.lat!==a.lat||last.lng!==a.lon){
+points.push(L.latLng(a.lat,a.lon));
+if(points.length>150)points.shift();
+trails[id].setLatLngs(points);
+}
+}
+
+planes[id].off('click');
+planes[id].on('click',()=>showInfo(a));
+}
+
+for(const id in planes){
+if(now-lastSeen[id]>60000){
+map.removeLayer(planes[id]);
+map.removeLayer(trails[id]);
+delete planes[id];
+delete trails[id];
+delete lastSeen[id];
+}
+}
+
+document.getElementById('count').textContent=
+` | Самолётов: ${aircraft.length}`;
+
+}catch(error){
+document.getElementById('count').textContent=' | Нет соединения с ADS-B';
+console.log(error);
+}finally{
+loading=false;
+}
+}
+
+updatePlanes();
+setInterval(updatePlanes,10000);
+
+let moveTimer;
+map.on('moveend',()=>{
+clearTimeout(moveTimer);
+moveTimer=setTimeout(updatePlanes,1000);
+});
+</script>
+</body>
+</html>
